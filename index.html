@@ -685,170 +685,185 @@ window.initBloodCellsIntro = function(onCompleteCallback){
       lumenPointLight.position.set(0, 0, 8);
       scene.add(lumenPointLight);
 
-      /**
-       * Evans-Fung Mathematical Biconcave Erythrocyte
-       * Replaces CylinderGeometry with LatheGeometry revolving a continuous parametric curve
-       * around the Y-axis, eliminating triangle-fan central apex pinching and conical artifacts.
+      /*
+       * Cell sizes share one scale: a red cell is 7.8 µm across and 2.6 units
+       * wide, so 1 µm = 1/3 unit. Proportions are deliberately not true to
+       * life for white cells: blood has roughly one per 600-700 red cells, so
+       * at true ratios this scene would usually show none.
        */
-      function createEvansFungRBCGeometry() {
-        const points = [];
-        const segments = 36;
-        const radius = 1.30;
+      const disposables = [];
+      function keep(thing) { disposables.push(thing); return thing; }
 
-        // Evans-Fung parametric profile: z(r) = sqrt(1 - r^2) * (c0 + c1*r^2 + c2*r^4)
+      // Closed biconcave disc after Evans & Fung (1972). The profile runs from
+      // the bottom centre out to the rim and back to the top centre, which makes
+      // LatheGeometry face outwards on both sides.
+      function createRBCGeometry() {
+        const R = 1.30, segments = 24, points = [];
+        const half = (t) => {
+          const r = Math.sin(t), r2 = r * r;
+          return R * Math.cos(t) * (0.104 + 1.0 * r2 - 0.561 * r2 * r2);
+        };
         for (let i = 0; i <= segments; i++) {
-          const r = i / segments; // 0.0 at center axis, 1.0 at outer equatorial rim
-          const x = r * radius;
-          // Characteristic biconcave dimple: thin at center, thick toroidal cushion, tapered outer edge
-          const y = 0.52 * Math.sqrt(Math.max(0, 1.001 - r * r)) * (0.24 + 1.95 * r * r - 1.10 * Math.pow(r, 4));
-          points.push(new THREE.Vector2(x, y));
+          const t = (i / segments) * Math.PI / 2;
+          points.push(new THREE.Vector2(R * Math.sin(t), -half(t)));
         }
-
-        // Lathe 360 degrees around Y-axis with 48 radial steps
-        const geo = new THREE.LatheGeometry(points, 48);
-        geo.center();
-        geo.computeVertexNormals();
-        return geo;
+        for (let i = segments - 1; i >= 0; i--) {
+          const t = (i / segments) * Math.PI / 2;
+          points.push(new THREE.Vector2(R * Math.sin(t), half(t)));
+        }
+        // LatheGeometry computes its own normals and joins the seam.
+        return keep(new THREE.LatheGeometry(points, 48));
       }
 
-      /**
-       * High-Subdivision Icosahedron Leukocyte (White Blood Cell)
-       * Replaces Dodecahedron with an Icosahedron (detail 5), yielding a dense, uniformly
-       * triangulated spherical shell. Displaced with harmonic sinusoidal microvilli.
-       */
-      function createMicrovilliWBCGeometry() {
-        const geo = new THREE.IcosahedronGeometry(1.25, 5);
-        const pos = geo.attributes.position;
-        const v = new THREE.Vector3();
+      // Resting platelet: a small, smooth disc, 2.5 µm across, convex both sides.
+      function createPlateletGeometry() {
+        const geo = new THREE.SphereGeometry(0.42, 28, 20);
+        geo.scale(1, 0.34, 0.9);
+        return keep(geo);
+      }
 
+      // White cell membrane: a sphere with a fine, shallow ruffle. Normals come
+      // from the ruffle function itself, so there are no facets and no seam.
+      function createMembraneGeometry(radius) {
+        const geo = new THREE.SphereGeometry(radius, 96, 72);
+        const pos = geo.attributes.position, nor = geo.attributes.normal;
+        const ruffle = (x, y, z) =>
+          0.018 * Math.sin(x * 11) * Math.sin(y * 13) * Math.sin(z * 12) +
+          0.008 * Math.sin(x * 23 + y * 7) * Math.sin(z * 21 - x * 5);
+        const v = new THREE.Vector3(), g = new THREE.Vector3(), e = 0.001;
         for (let i = 0; i < pos.count; i++) {
           v.fromBufferAttribute(pos, i).normalize();
-          // Multi-frequency harmonic ruffles simulating biological pseudopodia & microvilli
-          const ruffle = (
-            Math.sin(v.x * 12.0) * Math.cos(v.y * 12.0) * Math.sin(v.z * 12.0) * 0.045 +
-            Math.sin(v.x * 24.0) * Math.cos(v.z * 24.0) * 0.020 +
-            Math.sin(v.y * 36.0) * 0.010
-          );
-          v.multiplyScalar(1.22 * (1.0 + ruffle));
-          pos.setXYZ(i, v.x, v.y, v.z);
+          const f = ruffle(v.x, v.y, v.z);
+          g.set(ruffle(v.x + e, v.y, v.z) - f, ruffle(v.x, v.y + e, v.z) - f, ruffle(v.x, v.y, v.z + e) - f).divideScalar(e);
+          g.addScaledVector(v, -g.dot(v));
+          const n = v.clone().multiplyScalar(1 + f).sub(g).normalize();
+          nor.setXYZ(i, n.x, n.y, n.z);
+          pos.setXYZ(i, v.x * radius * (1 + f), v.y * radius * (1 + f), v.z * radius * (1 + f));
         }
-
-        geo.computeVertexNormals();
-        return geo;
-      }
-
-      /**
-       * Thrombocyte (Platelet) Geometry
-       */
-      function createPlateletGeometry() {
-        const points = [];
-        const segments = 18;
-        const radius = 0.70;
-        for (let i = 0; i <= segments; i++) {
-          const r = i / segments;
-          const x = r * radius;
-          const y = 0.22 * Math.sqrt(Math.max(0, 1.0001 - r * r)) * (0.6 + 0.4 * r * r);
-          points.push(new THREE.Vector2(x, y));
-        }
-        const geo = new THREE.LatheGeometry(points, 24);
-        geo.center();
-        geo.computeVertexNormals();
-        return geo;
+        return keep(geo);
       }
 
       // Shared Geometries
-      const geoRBC = createEvansFungRBCGeometry();
-      const geoWBC = createMicrovilliWBCGeometry();
+      const geoRBC = createRBCGeometry();
       const geoPlatelet = createPlateletGeometry();
 
       // Shared Materials: Note that `sheen` float is explicitly omitted to avoid WebGL2 uniform3fv errors in Three.js r128
-      const matRBCArterial = new THREE.MeshPhysicalMaterial({
-        color: 0xb51224,
-        roughness: 0.26,
+      // One red for every red cell: oxygen-rich and oxygen-poor blood do not
+      // share a vessel.
+      const matRBC = keep(new THREE.MeshPhysicalMaterial({
+        color: 0xa80f20,
+        roughness: 0.28,
         metalness: 0.04,
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.18,
-        transmission: 0.20,
+        clearcoat: 0.80,
+        clearcoatRoughness: 0.20,
+        transmission: 0.18,
         ior: 1.34,
         transparent: true,
         opacity: 0.98
-      });
+      }));
 
-      const matRBCVenous = new THREE.MeshPhysicalMaterial({
-        color: 0x6e0b17,
-        roughness: 0.32,
-        metalness: 0.06,
-        clearcoat: 0.70,
-        clearcoatRoughness: 0.22,
-        transmission: 0.16,
-        ior: 1.34,
-        transparent: true,
-        opacity: 0.98
-      });
+      const matPlatelet = keep(new THREE.MeshPhysicalMaterial({
+        color: 0xe9dcc6,
+        emissive: 0x4a4234,
+        roughness: 0.45,
+        clearcoat: 0.40
+      }));
 
-      const matWBCLeukocyte = new THREE.MeshPhysicalMaterial({
-        color: 0xf8fafc,
-        roughness: 0.40,
-        metalness: 0.02,
-        clearcoat: 0.50,
-        clearcoatRoughness: 0.35,
-        transmission: 0.28,
-        ior: 1.36,
-        transparent: true,
-        opacity: 0.97
-      });
+      // The membrane is see-through and writes no depth, so the nucleus inside
+      // stays visible. The purple borrows from stained blood films: it is there
+      // to tell the cell types apart, not how a living cell looks.
+      function membraneMaterial(color, opacity) {
+        return keep(new THREE.MeshPhysicalMaterial({
+          color: color,
+          emissive: new THREE.Color(color).multiplyScalar(0.28),
+          roughness: 0.42,
+          clearcoat: 0.45,
+          clearcoatRoughness: 0.35,
+          transparent: true,
+          opacity: opacity,
+          depthWrite: false
+        }));
+      }
+      const matNucleus = keep(new THREE.MeshLambertMaterial({ color: 0x0b0530, emissive: 0x12062b }));
 
-      const matMonocyteStained = new THREE.MeshPhysicalMaterial({
-        color: 0x47386d,
-        roughness: 0.34,
-        metalness: 0.05,
-        clearcoat: 0.65,
-        transmission: 0.22,
-        ior: 1.35,
-        transparent: true,
-        opacity: 0.98
-      });
+      function addNucleusPart(cell, geo, x, y, z, sx, sy, sz) {
+        const part = new THREE.Mesh(geo, matNucleus);
+        part.position.set(x, y, z);
+        part.scale.set(sx, sy, sz);
+        cell.add(part);
+      }
 
-      const matPlatelet = new THREE.MeshPhysicalMaterial({
-        color: 0xdfa658,
-        roughness: 0.32,
-        metalness: 0.08,
-        clearcoat: 0.60,
-        transmission: 0.15,
-        ior: 1.34,
-        transparent: true,
-        opacity: 0.96
-      });
+      // Neutrophil, 12 µm: nucleus in lobes joined by fine threads, fine granules.
+      function createNeutrophil() {
+        const R = 2.0;
+        const cell = new THREE.Mesh(createMembraneGeometry(R), membraneMaterial(0xeadfe6, 0.42));
+        const lobe = keep(new THREE.SphereGeometry(1, 24, 18));
+        const centres = [[-0.82, 0.30], [-0.12, 0.84], [0.78, 0.28], [0.34, -0.72]];
+        const sizes = [[0.56, 0.48], [0.46, 0.42], [0.50, 0.56], [0.58, 0.46]];
+        centres.forEach((c, i) => addNucleusPart(cell, lobe, c[0], c[1], 0, sizes[i][0], sizes[i][1], 0.40));
+        for (let i = 0; i < centres.length - 1; i++) {
+          const a = new THREE.Vector3(centres[i][0], centres[i][1], 0);
+          const b = new THREE.Vector3(centres[i + 1][0], centres[i + 1][1], 0);
+          const thread = keep(new THREE.TubeGeometry(new THREE.LineCurve3(a, b), 4, 0.10, 8, false));
+          cell.add(new THREE.Mesh(thread, matNucleus));
+        }
+        const dots = [];
+        const v = new THREE.Vector3();
+        for (let i = 0; i < 420; i++) {
+          v.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize()
+            .multiplyScalar(R * 0.92 * Math.cbrt(Math.random()));
+          dots.push(v.x, v.y, v.z);
+        }
+        const dotGeo = keep(new THREE.BufferGeometry());
+        dotGeo.setAttribute('position', new THREE.Float32BufferAttribute(dots, 3));
+        cell.add(new THREE.Points(dotGeo, keep(new THREE.PointsMaterial({ color: 0xb9789c, size: 0.075 }))));
+        return cell;
+      }
+
+      // Small lymphocyte, 8 µm: one round, dense nucleus and a thin rim around it.
+      function createLymphocyte() {
+        const cell = new THREE.Mesh(createMembraneGeometry(1.33), membraneMaterial(0xcdd5ee, 0.45));
+        addNucleusPart(cell, keep(new THREE.SphereGeometry(1.05, 32, 24)), 0.07, -0.05, 0, 1, 0.97, 0.9);
+        return cell;
+      }
+
+      // Monocyte, 15 µm: the largest, with a kidney-shaped nucleus.
+      function createMonocyte() {
+        const cell = new THREE.Mesh(createMembraneGeometry(2.5), membraneMaterial(0xd6d3e8, 0.42));
+        const geo = keep(new THREE.SphereGeometry(1.7, 48, 36));
+        const pos = geo.attributes.position;
+        const v = new THREE.Vector3();
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i);
+          // Pull the middle of the underside up into a notch.
+          let y = v.y * 0.76;
+          if (y < 0) y *= 1 - 1.1 * Math.exp(-Math.pow(v.x / 0.8, 2));
+          pos.setXYZ(i, v.x, y, v.z * 0.6);
+        }
+        geo.computeVertexNormals();
+        addNucleusPart(cell, geo, 0.1, 0.25, 0, 1, 1, 1);
+        return cell;
+      }
 
       class CellAgent {
-        constructor(spawnAtTop, posX, posY, posZ) {
-          const typePicker = Math.random();
-          let geo, mat, baseRadius;
+        constructor(type, spawnAtTop, posX, posY, posZ) {
+          let baseRadius;
+          this.isWhite = false;
 
-          if (typePicker < 0.64) {
-            geo = geoRBC;
-            mat = matRBCArterial;
+          if (type === 'red') {
+            this.mesh = new THREE.Mesh(geoRBC, matRBC);
             baseRadius = 1.30;
-          } else if (typePicker < 0.82) {
-            geo = geoRBC;
-            mat = matRBCVenous;
-            baseRadius = 1.28;
-          } else if (typePicker < 0.91) {
-            geo = geoWBC;
-            mat = matWBCLeukocyte;
-            baseRadius = 1.45;
-          } else if (typePicker < 0.96) {
-            geo = geoWBC;
-            mat = matMonocyteStained;
-            baseRadius = 1.40;
+          } else if (type === 'platelet') {
+            this.mesh = new THREE.Mesh(geoPlatelet, matPlatelet);
+            baseRadius = 0.42;
           } else {
-            geo = geoPlatelet;
-            mat = matPlatelet;
-            baseRadius = 0.72;
+            this.isWhite = true;
+            if (type === 'neutrophil') { this.mesh = createNeutrophil(); baseRadius = 2.0; }
+            else if (type === 'lymphocyte') { this.mesh = createLymphocyte(); baseRadius = 1.33; }
+            else { this.mesh = createMonocyte(); baseRadius = 2.5; }
           }
 
-          this.mesh = new THREE.Mesh(geo, mat);
-          const scaleVariation = 0.88 + Math.random() * 0.24;
+          const scaleVariation = 0.94 + Math.random() * 0.12;
           this.baseScale = scaleVariation;
           this.radius = baseRadius * scaleVariation;
           this.mesh.scale.setScalar(scaleVariation);
@@ -896,7 +911,10 @@ window.initBloodCellsIntro = function(onCompleteCallback){
           this.rx += this.vrx;
           this.ry += this.vry;
           this.rz += this.vrz;
-          this.mesh.rotation.set(this.rx, this.ry, this.rz);
+          // White cells only rock gently out of plane, so the nucleus stays
+          // readable instead of turning edge-on.
+          if (this.isWhite) this.mesh.rotation.set(Math.sin(this.rx) * 0.3, Math.sin(this.ry) * 0.35, this.rz);
+          else this.mesh.rotation.set(this.rx, this.ry, this.rz);
 
           // Downward hydrodynamic flow
           this.vx += Math.sin(time * 0.0012 + this.phase) * 0.0006;
@@ -915,9 +933,13 @@ window.initBloodCellsIntro = function(onCompleteCallback){
           this.squish += this.squishV;
 
           const breathe = Math.sin(this.phase) * 0.012;
+          // White cells are far stiffer than red cells, so they barely deform.
+          const squish = this.isWhite
+            ? 1 + Math.max(-0.06, Math.min(0.06, (this.squish - 1) * 0.2))
+            : this.squish;
           this.mesh.scale.set(
-            this.baseScale * (this.squish + breathe),
-            this.baseScale * ((2.0 - this.squish) + breathe),
+            this.baseScale * (squish + breathe),
+            this.baseScale * ((2.0 - squish) + breathe),
             this.baseScale * (1.0 + breathe * 0.5)
           );
 
@@ -930,7 +952,7 @@ window.initBloodCellsIntro = function(onCompleteCallback){
 
           if (distSq < wakeRadius * wakeRadius && distSq > 0.01) {
             const dist = Math.sqrt(distSq);
-            const force = ((wakeRadius - dist) / wakeRadius) * 0.14;
+            const force = ((wakeRadius - dist) / wakeRadius) * (this.isWhite ? 0.015 : 0.14);
             this.vx += (dx / dist) * force;
             this.vy += (dy / dist) * force;
             this.vz += (dz / dist) * force * 0.25;
@@ -1000,15 +1022,20 @@ window.initBloodCellsIntro = function(onCompleteCallback){
               const ny = dy / dist;
               const nz = dz / dist;
 
+              // How much each side gives way: a white cell holds its course
+              // and the smaller cell moves around it.
+              const w1 = c1.isWhite === c2.isWhite ? 1 : (c1.isWhite ? 0.08 : 1.92);
+              const w2 = 2 - w1;
+
               // Elastic separation
               const separation = overlap * 0.46;
-              c1.x -= nx * separation;
-              c1.y -= ny * separation;
-              c1.z -= nz * separation;
+              c1.x -= nx * separation * w1;
+              c1.y -= ny * separation * w1;
+              c1.z -= nz * separation * w1;
 
-              c2.x += nx * separation;
-              c2.y += ny * separation;
-              c2.z += nz * separation;
+              c2.x += nx * separation * w2;
+              c2.y += ny * separation * w2;
+              c2.z += nz * separation * w2;
 
               // Momentum deflection along collision normal
               const rvx = c2.vx - c1.vx;
@@ -1020,13 +1047,13 @@ window.initBloodCellsIntro = function(onCompleteCallback){
                 const restitution = 0.55; // Biological soft rebound
                 const impulse = -(1 + restitution) * velAlongNormal * 0.5;
 
-                c1.vx -= impulse * nx;
-                c1.vy -= impulse * ny;
-                c1.vz -= impulse * nz;
+                c1.vx -= impulse * nx * w1;
+                c1.vy -= impulse * ny * w1;
+                c1.vz -= impulse * nz * w1;
 
-                c2.vx += impulse * nx;
-                c2.vy += impulse * ny;
-                c2.vz += impulse * nz;
+                c2.vx += impulse * nx * w2;
+                c2.vy += impulse * ny * w2;
+                c2.vz += impulse * nz * w2;
 
                 // Subtle squish impulse
                 c1.squishV -= 0.024;
@@ -1053,18 +1080,31 @@ window.initBloodCellsIntro = function(onCompleteCallback){
       const stepX = (bounds.x * 2.1) / gridCols;
       const stepY = (bounds.y * 2.1) / gridRows;
 
+      // 130 cells: three white cells (one of each type), eight platelets, the
+      // rest red. Platelets are about true to life next to the red cells.
+      const GRID_COUNT = gridCols * gridRows;
+      const plateletSlots = [7, 23, 38, 52, 67, 81, 96, 118];
+
       for (let ix = 0; ix < gridCols; ix++) {
         for (let iy = 0; iy < gridRows; iy++) {
           const px = -bounds.x * 1.05 + (ix + 0.5) * stepX + (Math.random() - 0.5) * stepX * 0.7;
           const py = -bounds.y * 1.05 + (iy + 0.5) * stepY + (Math.random() - 0.5) * stepY * 0.7;
           const pz = (Math.random() - 0.5) * (bounds.z * 1.6);
-          cellList.push(new CellAgent(false, px, py, pz));
+          const type = plateletSlots.indexOf(ix * gridRows + iy) >= 0 ? 'platelet' : 'red';
+          cellList.push(new CellAgent(type, false, px, py, pz));
         }
       }
 
+      // The white cells get set places, clear of the title and high enough to
+      // stay in view while they drift down.
+      [['neutrophil', -0.45, 0.45, 4], ['lymphocyte', 0.30, 0.58, 5], ['monocyte', 0.50, 0.05, 3]]
+        .forEach(([type, fx, fy, z]) => {
+          cellList.push(new CellAgent(type, false, bounds.x * fx, bounds.y * fy, z));
+        });
+
       // Buffer cells entering from top
-      for (let i = 0; i < 20; i++) {
-        cellList.push(new CellAgent(true));
+      for (let i = GRID_COUNT + 3; i < 130; i++) {
+        cellList.push(new CellAgent('red', true));
       }
 
       // Reveal Typography
@@ -1126,7 +1166,7 @@ window.initBloodCellsIntro = function(onCompleteCallback){
           const dy = cell.y - mouseWorld.y;
           const dist = Math.sqrt(dx * dx + dy * dy);
           if (dist < 10 && dist > 0.01) {
-            const push = ((10 - dist) / 10) * 0.35;
+            const push = ((10 - dist) / 10) * (cell.isWhite ? 0.05 : 0.35);
             cell.vx += (dx / dist) * push;
             cell.vy += (dy / dist) * push;
             cell.squishV -= 0.06;
@@ -1165,14 +1205,7 @@ window.initBloodCellsIntro = function(onCompleteCallback){
           // Free GPU memory
           cellList.forEach(c => c.destroy());
           cellList = [];
-          geoRBC.dispose();
-          geoWBC.dispose();
-          geoPlatelet.dispose();
-          matRBCArterial.dispose();
-          matRBCVenous.dispose();
-          matWBCLeukocyte.dispose();
-          matMonocyteStained.dispose();
-          matPlatelet.dispose();
+          disposables.forEach(d => d.dispose());
           renderer.dispose();
 
           // Safely remove overlay from DOM
